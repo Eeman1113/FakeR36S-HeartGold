@@ -131,17 +131,58 @@ int main(void)
 		CHECK(s.have_idle, "the overworld's touch screen was not learnt");
 		CHECK(lay_shown(&s) == FOCUS_TOP, "walking shows the touch screen");
 		/* X: the menu comes up on the touch screen, the top screen stays */
-		lay_press(&s, t);
+		lay_press(&s, t, 0);
 		for (int f = 0; f < 10; f++, t += 16) lay_frame(&s, top, menu, t);
 		CHECK(lay_shown(&s) == FOCUS_BOTTOM, "a menu on the touch screen was not shown");
 		/* B: back to the overworld's touch screen, the top screen again */
-		lay_press(&s, t);
+		lay_press(&s, t, 0);
 		for (int f = 0; f < 10; f++, t += 16) lay_frame(&s, top, idle, t);
 		CHECK(lay_shown(&s) == FOCUS_TOP, "leaving the menu did not show the top screen");
 		/* a battle panel always shows the battle with its buttons */
-		lay_press(&s, t);
+		lay_press(&s, t, 0);
 		for (int f = 0; f < 5; f++, t += 16) lay_frame(&s, top, commands_screen(), t);
 		CHECK(s.panel == PANEL_COMMANDS && lay_shown(&s) == FOCUS_TOP, "battle commands not shown as a panel over the battle");
+	}
+
+	/* ---- real HeartGold frames (DeSmuME framebuffers): the overworld's touch screen is its menu,
+	 * beside a context button that changes as the player turns */
+	{
+		uint32_t *rt = load("frames/hg_route_top.raw"), *rb = load("frames/hg_route_bottom.raw");
+		uint32_t *tb = load("frames/hg_town_bottom.raw");
+		CHECK(lay_battle_panel(rb) == PANEL_NONE && lay_battle_panel(tb) == PANEL_NONE, "the overworld menu read as a battle panel");
+		CHECK(!lay_blank(rb) && !lay_blank(tb), "the overworld menu read as blank");
+		LayState s; lay_init(&s);
+		uint32_t t = 0, *moved = malloc(DS_W * DS_H * 4);
+		/* walking about: the top screen changing (scrolling: shift the route frame), the touch screen still */
+		for (int f = 0; f < 90; f++, t += 16) {
+			for (int y = 0; y < DS_H; y++) for (int x = 0; x < DS_W; x++) moved[y * DS_W + x] = rt[y * DS_W + (x + f * 2) % DS_W];
+			if (f % 6 == 0) lay_press(&s, t, 0);
+			lay_frame(&s, moved, rb, t);
+		}
+		CHECK(lay_shown(&s) == FOCUS_TOP && s.have_idle, "walking in HeartGold: top %d, idle learnt %d", lay_shown(&s) == FOCUS_TOP, s.have_idle);
+		/* turning to face someone: one small change on top, the context button changes (TALK to CHECK) */
+		{
+			uint32_t *turned = malloc(DS_W * DS_H * 4), *ctx = malloc(DS_W * DS_H * 4);
+			memcpy(turned, moved, DS_W * DS_H * 4); fill(turned, (LRect){ 120, 88, 16, 16 }, 0x885533);
+			memcpy(ctx, rb, DS_W * DS_H * 4);
+			for (int y = 0; y < DS_H; y++) for (int x = 160; x < DS_W; x++) ctx[y * DS_W + x] = tb[y * DS_W + x];
+			lay_press(&s, t, 0);
+			for (int f = 0; f < 40; f++, t += 16) lay_frame(&s, turned, ctx, t);
+			CHECK(lay_shown(&s) == FOCUS_TOP, "turning (context button changing) switched to the touch screen");
+		}
+		/* X: the menu's cursor comes up (a highlight on an icon), the top screen still */
+		{
+			uint32_t *hl = malloc(DS_W * DS_H * 4);
+			memcpy(hl, rb, DS_W * DS_H * 4);
+			for (int y = 100; y < 130; y++) for (int x = 14; x < 70; x++) hl[y * DS_W + x] ^= 0x303030;
+			lay_press(&s, t, 1);
+			for (int f = 0; f < 10; f++, t += 16) lay_frame(&s, moved, hl, t);
+			CHECK(lay_shown(&s) == FOCUS_BOTTOM, "X with the menu's cursor coming up did not show the touch screen");
+			/* B: the cursor gone, the overworld's menu as it was: the top screen */
+			lay_press(&s, t, 0);
+			for (int f = 0; f < 10; f++, t += 16) lay_frame(&s, moved, rb, t);
+			CHECK(lay_shown(&s) == FOCUS_TOP, "closing the menu did not go back to the top screen");
+		}
 	}
 
 	printf(fails ? "%d FAILED\n" : "all passed\n", fails);

@@ -188,6 +188,18 @@ static inline int lay_changed(const uint32_t a[SIG_N], const uint32_t b[SIG_N])
 	for (i = 0; i < SIG_N; i++) n += a[i] != b[i];
 	return n;   /* of SIG_N = 768 */
 }
+/* The same over the touch screen's left 160 pixels only. In HeartGold's overworld the touch
+ * screen is its menu (left) beside a context button and the registered item (right). The
+ * button changes as the player turns to face things ("TALK", "CHECK"), which is no sign of the
+ * touch screen being played; the menu changing is. */
+enum { MENU_COLS = 20 };
+static inline int lay_changed_menu(const uint32_t a[SIG_N], const uint32_t b[SIG_N])
+{
+	int x, y, n = 0;
+	for (y = 0; y < SIG_H; y++)
+		for (x = 0; x < MENU_COLS; x++) n += a[y * SIG_W + x] != b[y * SIG_W + x];
+	return n;
+}
 
 typedef struct {
 	enum Focus focus;
@@ -199,22 +211,28 @@ typedef struct {
 	int have_idle, have_sig;
 	uint32_t press_ms, top_still_since, bottom_still_since;
 	int watching;                     /* a press is being watched for an answer */
+	int press_menu;                   /* that press was the menu button (X in HeartGold) */
 	int panel_frames;                 /* frames the current panel has been seen (debounce) */
 	enum Panel seen;
 } LayState;
 
-/* After a press, how long to wait for a screen to answer, and how much change counts. */
-enum { ANSWER_MS = 450, MOVED = 24, STILL = 3 };
+/* After a press, how long to wait for a screen to answer, and how much change counts:
+ * MOVED cells of the top screen (walking, a text box), MENU_MOVED of the touch screen's menu
+ * (a list or a highlight coming up), TOP_CALM at most of the top meanwhile (water and flowers
+ * keep moving on it). */
+enum { ANSWER_MS = 450, MOVED = 24, MENU_MOVED = 6, TOP_CALM = 8, STILL = 3 };
 
 static inline void lay_init(LayState *s) { memset(s, 0, sizeof *s); }
 
-/* A button was pressed (not L2, which lay_manual handles). */
-static inline void lay_press(LayState *s, uint32_t now)
+/* A button was pressed (not L2, which lay_manual handles); menu: it was the game's menu
+ * button (X). */
+static inline void lay_press(LayState *s, uint32_t now, int menu)
 {
 	if (!s->have_sig) return;
 	memcpy(s->at_press, s->sig, sizeof s->at_press);
 	s->press_ms = now;
 	s->watching = 1;
+	s->press_menu = menu;
 }
 
 static inline void lay_manual(LayState *s) { s->manual = !s->manual; }
@@ -230,7 +248,7 @@ static inline void lay_frame(LayState *s, const uint32_t *top, const uint32_t *b
 	lay_signature(top, sig[0]);
 	lay_signature(bottom, sig[1]);
 	dt = s->have_sig ? lay_changed(sig[0], s->sig[0]) : SIG_N;
-	db = s->have_sig ? lay_changed(sig[1], s->sig[1]) : SIG_N;
+	db = s->have_sig ? lay_changed_menu(sig[1], s->sig[1]) : SIG_N;
 	if (dt > STILL) s->top_still_since = now;
 	if (db > STILL) s->bottom_still_since = now;
 	memcpy(s->sig, sig, sizeof sig);
@@ -256,9 +274,11 @@ static inline void lay_frame(LayState *s, const uint32_t *top, const uint32_t *b
 
 	/* Answer to a press: the screen that changed, if only one did. */
 	if (s->watching) {
-		const int at = lay_changed(sig[0], s->at_press[0]), ab = lay_changed(sig[1], s->at_press[1]);
-		if (ab >= MOVED && at < MOVED / 2) { s->focus = FOCUS_BOTTOM; s->watching = 0; }
-		else if (at >= MOVED && ab < MOVED / 2) { s->focus = FOCUS_TOP; s->watching = 0; }
+		const int at = lay_changed(sig[0], s->at_press[0]);
+		const int am = lay_changed_menu(sig[1], s->at_press[1]), ab = lay_changed(sig[1], s->at_press[1]);
+		if (s->press_menu && s->focus == FOCUS_TOP && am >= 2 && at <= TOP_CALM) { s->focus = FOCUS_BOTTOM; s->watching = 0; }
+		else if ((am >= MENU_MOVED || ab >= MOVED) && at <= TOP_CALM && am > 0) { s->focus = FOCUS_BOTTOM; s->watching = 0; }
+		else if (at >= MOVED && am < MENU_MOVED) { s->focus = FOCUS_TOP; s->watching = 0; }
 		else if (now - s->press_ms > ANSWER_MS) s->watching = 0;
 	}
 
@@ -268,7 +288,7 @@ static inline void lay_frame(LayState *s, const uint32_t *top, const uint32_t *b
 		memcpy(s->idle, sig[1], sizeof s->idle);
 		s->have_idle = 1;
 	}
-	if (s->focus == FOCUS_BOTTOM && s->have_idle && lay_changed(sig[1], s->idle) <= STILL)
+	if (s->focus == FOCUS_BOTTOM && s->have_idle && lay_changed_menu(sig[1], s->idle) <= 1)
 		s->focus = FOCUS_TOP;
 done:
 	if (s->focus != before) s->manual = 0;

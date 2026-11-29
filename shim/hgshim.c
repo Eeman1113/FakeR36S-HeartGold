@@ -406,7 +406,10 @@ int SDL_PollEvent(SDL_Event *e)
 	while (r && layout_on() && (e->type == SDL_JOYBUTTONDOWN || e->type == SDL_JOYBUTTONUP)) {
 		const char *pb = getenv("HG_PEEK_BUTTON");
 		if (e->jbutton.button != (pb ? atoi(pb) : 6)) {
-			if (e->type == SDL_JOYBUTTONDOWN) lay_press(&comp.lay, SDL_GetTicks());
+			if (e->type == SDL_JOYBUTTONDOWN) {
+				const char *mb = getenv("HG_X_BUTTON");      /* the DS's X: HeartGold's menu */
+				lay_press(&comp.lay, SDL_GetTicks(), e->jbutton.button == (mb ? atoi(mb) : 2));
+			}
 			break;
 		}
 		if (e->type == SDL_JOYBUTTONDOWN) lay_manual(&comp.lay);
