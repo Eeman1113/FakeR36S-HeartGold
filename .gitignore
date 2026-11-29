@@ -4,3 +4,4 @@ test/render_test
 test/fake_drastic
 test/*.bmp
 test/*.png
+test/captures/
