@@ -64,7 +64,12 @@ static inline enum Panel lay_battle_panel(const uint32_t *b)
 	const int cmd = lay_red(b, 128, 60) && lay_orange(b, 40, 160) && lay_blue(b, 128, 166);
 	const int moves = !cmd && lay_blue(b, 40, 166) && lay_blue(b, 128, 166) && lay_blue(b, 216, 166);
 	const int yes = lay_red(b, 128, 50) || lay_red(b, 128, 64), no = lay_blue(b, 128, 124) || lay_blue(b, 128, 136);
-	const int yesno = !lay_blue(b, 128, 166) && !lay_orange(b, 40, 160) &&
+	/* FullDex's "fitted": the two buttons' grey outlines where HeartGold draws them (x 8-247,
+	 * y 40-95 and 112-167), the touch screen's background just outside. Red and blue alone were
+	 * fooled by the title screen (Ho-Oh, red, over a blue sky). */
+	const int fitted = lay_edge(b, 8, 64) && lay_edge(b, 247, 64) && lay_edge(b, 128, 40) && lay_edge(b, 128, 167) &&
+	                   !lay_edge(b, 4, 64) && !lay_edge(b, 128, 37);
+	const int yesno = fitted && !lay_blue(b, 128, 166) && !lay_orange(b, 40, 160) &&
 	                  ((yes && no) || (yes && lay_lit(b, 128, 124) && lay_edge(b, 128, 112)) ||
 	                   (no && lay_lit(b, 128, 50) && lay_edge(b, 128, 40)));
 	return cmd ? PANEL_COMMANDS : moves ? PANEL_MOVES : yesno ? PANEL_YESNO : PANEL_NONE;
@@ -213,6 +218,8 @@ typedef struct {
 	int watching;                     /* a press is being watched for an answer */
 	int press_menu;                   /* that press was the menu button (X in HeartGold) */
 	int panel_frames;                 /* frames the current panel has been seen (debounce) */
+	uint32_t battle_ms;               /* last time a battle's commands or moves were shown */
+	int in_battle;
 	enum Panel seen;
 } LayState;
 
@@ -260,6 +267,10 @@ static inline void lay_frame(LayState *s, const uint32_t *top, const uint32_t *b
 	if (p == s->seen) { if (s->panel_frames < 1000) s->panel_frames++; }
 	else { s->seen = p; s->panel_frames = 1; }
 	s->panel = (p != PANEL_NONE && s->panel_frames >= 3) ? p : PANEL_NONE;
+	/* Yes / no only in a battle: its commands or moves shown in the last 3 minutes. */
+	if (s->panel == PANEL_COMMANDS || s->panel == PANEL_MOVES) { s->battle_ms = now; s->in_battle = 1; }
+	if (s->in_battle && now - s->battle_ms > 180000) s->in_battle = 0;
+	if (s->panel == PANEL_YESNO && !s->in_battle) s->panel = PANEL_NONE;
 	if (s->panel != PANEL_NONE) {
 		s->focus = FOCUS_TOP;
 		s->watching = 0;
@@ -300,22 +311,28 @@ static inline enum Focus lay_shown(const LayState *s)
 	return s->manual ? (enum Focus) !s->focus : s->focus;
 }
 
-/* The button the game's cursor is on: it draws red corners just outside the chosen one.
- * Returns the piece's index, or -1 (no cursor yet: it shows after the first d-pad press). */
+/* The button the game's cursor is on: it draws thick red corners on the chosen button's own
+ * corners, in pure red (248, 0, 0; measured on the device), unlike the FIGHT button's softer red
+ * (232, 56, 56). The button with the most pure red within 4 pixels of its edge has it; -1 if
+ * none (the cursor shows after the first d-pad press). The party's balls (rows 7-11) are
+ * above every button and never counted. */
+static inline int lay_cursor_red(const uint32_t *p, int x, int y)
+{
+	int r, g, b;
+	lay_rgb(p, x, y, &r, &g, &b);
+	return r > 200 && g < 24 && b < 24;
+}
 static inline int lay_cursor(const uint32_t *b, const PanelLayout *L)
 {
-	int i, best = -1, bestn = 2;
+	int i, best = -1, bestn = 7;
 	for (i = 0; i < L->n; i++) {
 		const LRect r = L->p[i].button;
-		const int cx[2] = { r.x - 2, r.x + r.w + 1 }, cy[2] = { r.y - 2, r.y + r.h + 1 };
-		int n = 0, a, c, d;
-		for (a = 0; a < 2; a++)
-			for (c = 0; c < 2; c++)
-				for (d = 0; d < 3; d++) {
-					const int x1 = cx[a] + (a ? -d : d), y1 = cy[c], x2 = cx[a], y2 = cy[c] + (c ? -d : d);
-					if (x1 >= 0 && x1 < DS_W && y1 >= 0 && y1 < DS_H && lay_red(b, x1, y1)) n++;
-					if (x2 >= 0 && x2 < DS_W && y2 >= 0 && y2 < DS_H && lay_red(b, x2, y2)) n++;
-				}
+		int x, y, n = 0;
+		for (y = r.y - 4; y < r.y + r.h + 4; y++)
+			for (x = r.x - 4; x < r.x + r.w + 4; x++) {
+				const int edge = x < r.x + 6 || x >= r.x + r.w - 6 || y < r.y + 6 || y >= r.y + r.h - 6;
+				if (edge && x >= 0 && x < DS_W && y >= 20 && y < DS_H && lay_cursor_red(b, x, y)) n++;
+			}
 		if (n > bestn) { bestn = n; best = i; }
 	}
 	return best;

@@ -185,6 +185,26 @@ int main(void)
 		}
 	}
 
+	/* ---- frames captured on the device in a real game (hgshim's captures) */
+	{
+		uint32_t *cmd = load("frames/dev_007_commands_bottom.raw"), *mv = load("frames/dev_008_moves_bottom.raw");
+		uint32_t *title = load("frames/dev_003_yesno_bottom.raw");
+		PanelLayout L;
+		CHECK(lay_battle_panel(cmd) == PANEL_COMMANDS, "real commands panel read as %d", lay_battle_panel(cmd));
+		CHECK(lay_battle_panel(mv) == PANEL_MOVES, "real moves panel read as %d", lay_battle_panel(mv));
+		CHECK(lay_battle_panel(title) == PANEL_NONE, "the title screen (Ho-Oh over the sky) read as a panel (%d)", lay_battle_panel(title));
+		CHECK(lay_battle_panel(load("frames/dev_000_touch_bottom.raw")) == PANEL_NONE, "a real touch screen read as a panel");
+		CHECK(lay_battle_panel(load("frames/dev_005_touch_bottom.raw")) == PANEL_NONE, "a real touch screen read as a panel");
+		lay_panel_layout(PANEL_MOVES, &L, 166);
+		CHECK(lay_cursor(mv, &L) == 0, "the cursor on Scratch (the first move) read as %d", lay_cursor(mv, &L));
+		lay_panel_layout(PANEL_COMMANDS, &L, 166);
+		CHECK(lay_cursor(cmd, &L) == -1, "a cursor found on the commands, which have none (%d)", lay_cursor(cmd, &L));
+		/* yes / no outside a battle never shows */
+		LayState s; lay_init(&s);
+		for (int f = 0; f < 10; f++) lay_frame(&s, load("frames/dev_003_yesno_top.raw"), title, 1000 + f * 16);
+		CHECK(s.panel == PANEL_NONE, "a panel shown over the title screen");
+	}
+
 	printf(fails ? "%d FAILED\n" : "all passed\n", fails);
 	return fails != 0;
 }

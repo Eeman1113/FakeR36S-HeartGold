@@ -6,3 +6,4 @@ test/*.bmp
 test/*.png
 test/captures/
 test/pace_test
+test/captures_real/
