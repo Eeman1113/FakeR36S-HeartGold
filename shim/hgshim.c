@@ -1,6 +1,6 @@
 /* hgshim: an LD_PRELOAD layer between DraStic (closed source, armv7) and SDL2.
  *
- * Step 1 (now): diagnose the striped picture. Log what DraStic asks SDL for (window, display
+ * Fixed: the striped, blue picture (see SDL_CreateTexture). Diagnostics stay available: Log what DraStic asks SDL for (window, display
  * mode, texture format, update pitch, copy rects), and optionally report the display as
  * 16-bit (HG_FORCE16=1), since this DraStic build was made for 16-bit Raspberry Pi screens.
  * Later: the layout (big top screen, touch panel) is done here too, in SDL_RenderCopy.
@@ -56,7 +56,18 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *rd, Uint32 fmt, int access, int w, 
 {
 	REAL(SDL_Texture *, SDL_CreateTexture, (SDL_Renderer *, Uint32, int, int, int));
 	static int n;
-	SDL_Texture *t = real_SDL_CreateTexture(rd, fmt, access, w, h);
+	SDL_Texture *t;
+	/* THE STRIPES. DraStic creates its two screen textures with no format at all
+	 * (SDL_PIXELFORMAT_UNKNOWN), so SDL picks the renderer's first one: ABGR8888 on this
+	 * GLES2 renderer. But DraStic writes B,G,R,A bytes (XRGB8888 in SDL's naming), which
+	 * swaps red and blue, and it never fills the alpha byte: 0xff on every 4th pixel, 0x00
+	 * elsewhere. This display uses alpha, so those pixels are see-through and its blue
+	 * background shows: the stripes. XRGB8888 (SDL "RGB888") has the right order and no
+	 * alpha at all.
+	 */
+	if (fmt == SDL_PIXELFORMAT_UNKNOWN && !(getenv("HG_RAWFMT") && atoi(getenv("HG_RAWFMT"))))
+		fmt = SDL_PIXELFORMAT_RGB888;
+	t = real_SDL_CreateTexture(rd, fmt, access, w, h);
 	LOGN(n, "CreateTexture %p %s access %d %dx%d\n", (void *) t, SDL_GetPixelFormatName(fmt), access, w, h);
 	return t;
 }
@@ -109,6 +120,15 @@ int SDL_RenderCopy(SDL_Renderer *rd, SDL_Texture *t, const SDL_Rect *src, const 
 	rect(b, sizeof b, dst);
 	LOGN(n, "RenderCopy %p src %s dst %s\n", (void *) t, a, b);
 	return real_SDL_RenderCopy(rd, t, src, dst);
+}
+
+/* The borders and clears must be opaque too, or the display's background shows through */
+int SDL_SetRenderDrawColor(SDL_Renderer *rd, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
+{
+	REAL(int, SDL_SetRenderDrawColor, (SDL_Renderer *, Uint8, Uint8, Uint8, Uint8));
+	static int n;
+	LOGN(n, "SetRenderDrawColor %d,%d,%d,%d\n", r, g, b, a);
+	return real_SDL_SetRenderDrawColor(rd, r, g, b, 255);
 }
 
 int SDL_SetTextureBlendMode(SDL_Texture *t, SDL_BlendMode m)
