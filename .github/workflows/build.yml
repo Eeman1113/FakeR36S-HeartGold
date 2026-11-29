@@ -1,0 +1,27 @@
+name: Build hgshim (armhf / A23)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+
+jobs:
+  shim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cross compiler
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-linux-gnueabihf
+      - name: SDL2 headers (the OS runs SDL 2.32)
+        run: git clone -q --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL.git sdl
+      - name: Build
+        run: |
+          mkdir -p out
+          arm-linux-gnueabihf-gcc -O2 -fPIC -shared -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
+            -Isdl/include -o out/hgshim.so shim/hgshim.c -ldl
+          file out/hgshim.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hgshim
+          path: out/hgshim.so
