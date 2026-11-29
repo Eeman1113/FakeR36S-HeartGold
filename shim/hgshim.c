@@ -68,6 +68,35 @@ int SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *r, const void *px, int pit
 	char b[48];
 	rect(b, sizeof b, r);
 	LOGN(n, "UpdateTexture %p rect %s pitch %d\n", (void *) t, b, pitch);
+	{
+		/* HG_DUMP=n: write the raw bytes of the n-th upload of each screen texture
+		 * (192 rows of `pitch` bytes), plus the format SDL actually chose for it, so the
+		 * pixel layout can be decoded on a computer.
+		 */
+		static SDL_Texture *seen[4];
+		static int count[4];
+		const char *d = getenv("HG_DUMP");
+		int k;
+		for (k = 0; k < 4 && seen[k] && seen[k] != t; k++)
+			;
+		if (d && k < 4) {
+			seen[k] = t;
+			if (++count[k] == atoi(d)) {
+				Uint32 fmt = 0; int acc = 0, w = 0, h = 0;
+				char path[512];
+				FILE *f;
+				SDL_QueryTexture(t, &fmt, &acc, &w, &h);
+				snprintf(path, sizeof path, "%s/dump%d_%s_%dx%d_p%d.raw",
+					getenv("HG_DUMP_DIR") ? getenv("HG_DUMP_DIR") : ".", k,
+					SDL_GetPixelFormatName(fmt), w, h, pitch);
+				if ((f = fopen(path, "wb"))) {
+					fwrite(px, 1, (size_t) pitch * (h ? h : 192), f);
+					fclose(f);
+				}
+				fprintf(stderr, "hgshim: dumped %s (SDL chose %s)\n", path, SDL_GetPixelFormatName(fmt));
+			}
+		}
+	}
 	return real_SDL_UpdateTexture(t, r, px, pitch);
 }
 
@@ -80,6 +109,30 @@ int SDL_RenderCopy(SDL_Renderer *rd, SDL_Texture *t, const SDL_Rect *src, const 
 	rect(b, sizeof b, dst);
 	LOGN(n, "RenderCopy %p src %s dst %s\n", (void *) t, a, b);
 	return real_SDL_RenderCopy(rd, t, src, dst);
+}
+
+int SDL_SetTextureBlendMode(SDL_Texture *t, SDL_BlendMode m)
+{
+	REAL(int, SDL_SetTextureBlendMode, (SDL_Texture *, SDL_BlendMode));
+	static int n;
+	LOGN(n, "SetTextureBlendMode %p %d\n", (void *) t, (int) m);
+	return real_SDL_SetTextureBlendMode(t, m);
+}
+
+SDL_Renderer *SDL_CreateRenderer(SDL_Window *w, int index, Uint32 flags)
+{
+	REAL(SDL_Renderer *, SDL_CreateRenderer, (SDL_Window *, int, Uint32));
+	static int n;
+	SDL_Renderer *r = real_SDL_CreateRenderer(w, index, flags);
+	SDL_RendererInfo info;
+	if (r && SDL_GetRendererInfo(r, &info) == 0) {
+		Uint32 i;
+		LOGN(n, "CreateRenderer %s flags 0x%x, formats:", info.name, flags);
+		for (i = 0; i < info.num_texture_formats; i++)
+			fprintf(stderr, " %s", SDL_GetPixelFormatName(info.texture_formats[i]));
+		fprintf(stderr, "\n");
+	}
+	return r;
 }
 
 int SDL_RenderSetLogicalSize(SDL_Renderer *rd, int w, int h)

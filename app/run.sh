@@ -16,7 +16,8 @@ doas /usr/local/bin/perfmode on 2>/dev/null       # 1.2 GHz while DraStic runs
 export SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa
 # hgshim sits between DraStic and SDL: diagnostics now, the screen layout later
 [ -f "$PORT/hgshim.so" ] && export LD_PRELOAD="$PORT/hgshim.so"
-export HG_FORCE16=${HG_FORCE16:-1}
+export HG_FORCE16=${HG_FORCE16:-0}
+export HG_DUMP=${HG_DUMP:-300} HG_DUMP_DIR=$PORT
 cd "$PORT/drastic" || exit 1
 chmod +x ./drastic 2>/dev/null
 free -m
