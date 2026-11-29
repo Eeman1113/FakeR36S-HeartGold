@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 
 /* ---- the real SDL ---------------------------------------------------------------------
  * The functions this file defines (SDL_RenderCopy and the rest) are what DraStic calls. The
@@ -368,12 +369,48 @@ static int auto_state_exists(void)
 	return access(path, R_OK) == 0;
 }
 
+/* ---- speed ----------------------------------------------------------------------------
+ * DraStic leaves pacing to the display: on the Raspberry Pi it was built for, presenting a frame
+ * waits for vsync. Here it does not, so the game ran as fast as the CPU allowed (188% in the
+ * intro, many times that in quiet scenes). So frames are paced here, at the DS's 59.8261 Hz.
+ * DraStic's game loop drains the event queue once per emulated frame (platform_get_input polls
+ * until SDL_PollEvent returns 0), drawn or skipped: a new frame begins with the first poll after
+ * an empty one, and waits for its slot. No timing guesses, so a frame done in 1 ms is paced as
+ * well as a slow one; a slow frame is not made up for with a burst. Holding the fast-forward
+ * button (R2, HG_FF_BUTTON) skips the wait. HG_PACE=0 turns pacing off.
+ */
+static int ff_held;
+static int pace_drained = 1;
+static long long mono_us(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long) ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+static void pace_new_frame(void)
+{
+	static long long slot;
+	static int on = -1;
+	const long long frame = 16715;              /* 1 / 59.8261 Hz, in microseconds */
+	long long now = mono_us();
+	if (on < 0) on = !(getenv("HG_PACE") && !atoi(getenv("HG_PACE")));
+	if (!on) return;
+	if (!slot || ff_held || now > slot + 4 * frame) { slot = now; return; }   /* start, fast forward, far behind */
+	slot += frame;
+	if (now < slot) usleep((useconds_t) (slot - now));
+}
+/* Around each poll from the game loop: before it (did a frame start?) and after (empty?). */
+static void pace_before_poll(void) { if (pace_drained) { pace_drained = 0; pace_new_frame(); } }
+static void pace_after_poll(int got) { if (!got) pace_drained = 1; }
+
 int SDL_PollEvent(SDL_Event *e)
 {
 	REAL(int, SDL_PollEvent, (SDL_Event *));
 	const uintptr_t from = (uintptr_t) __builtin_return_address(0);
 	const int in_game = from >= GAME_INPUT_FROM && from < GAME_INPUT_TO;
 	int r;
+
+	if (in_game) pace_before_poll();
 
 	if (in_game && auto_enabled()) {
 		if (!loaded) {
@@ -399,6 +436,11 @@ int SDL_PollEvent(SDL_Event *e)
 	}
 
 	r = real_SDL_PollEvent(e);
+	if (in_game) pace_after_poll(r);
+	if (r && (e->type == SDL_JOYBUTTONDOWN || e->type == SDL_JOYBUTTONUP)) {
+		const char *ff = getenv("HG_FF_BUTTON");
+		if (e->jbutton.button == (ff ? atoi(ff) : 7)) ff_held = e->type == SDL_JOYBUTTONDOWN;
+	}
 
 	/* L2 (HG_PEEK_BUTTON): the other screen, until the layout changes screen by itself. Taken
 	 * from DraStic, which never sees it. Every other press: the layout watches which screen

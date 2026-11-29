@@ -5,3 +5,4 @@ test/fake_drastic
 test/*.bmp
 test/*.png
 test/captures/
+test/pace_test

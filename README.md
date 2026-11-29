@@ -34,6 +34,12 @@ melonDS): FullDex's colour probes for HeartGold's battle panels, and which scree
 press. `shim/layout.h` decides, `shim/compose.h` draws; `test/` checks every panel for overlap and
 the decisions against frames dumped on the device (`make -C test`), on every build.
 
+### Speed
+DraStic leaves pacing to the display (on the Raspberry Pi, presenting a frame waits for vsync);
+here it doesn't, and the game ran several times too fast. hgshim paces it at the DS's 59.8261 Hz,
+one slot per emulated frame (a frame begins with the first input poll after DraStic drains the
+queue), so frameskip doesn't upset it. R2 held fast-forwards. `test/pace_test` checks it.
+
 ### Auto-save
 Like RetroArch on this OS: the game resumes where it was left. hgshim saves a state to slot 10
 when DraStic's menu is opened (the way out), on power off and low battery, and every 5 minutes,
