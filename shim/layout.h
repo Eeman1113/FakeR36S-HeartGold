@@ -219,6 +219,8 @@ typedef struct {
 	int press_menu;                   /* that press was the menu button (X in HeartGold) */
 	int panel_frames;                 /* frames the current panel has been seen (debounce) */
 	uint32_t battle_ms;               /* last time a battle's commands or moves were shown */
+	int sel, sel_cand, sel_frames;    /* the outlined button: changes once read alike on 2 frames */
+	enum Panel sel_panel;
 	int in_battle;
 	enum Panel seen;
 } LayState;
@@ -266,7 +268,11 @@ static inline void lay_frame(LayState *s, const uint32_t *top, const uint32_t *b
 	p = lay_battle_panel(bottom);
 	if (p == s->seen) { if (s->panel_frames < 1000) s->panel_frames++; }
 	else { s->seen = p; s->panel_frames = 1; }
-	s->panel = (p != PANEL_NONE && s->panel_frames >= 3) ? p : PANEL_NONE;
+	/* A panel shows once seen on 3 frames in a row, and goes once none has been seen on 6:
+	 * the game's cursor pulsing, or a frame drawn mid-change, never makes it flicker or slide
+	 * in again. */
+	if (p != PANEL_NONE && s->panel_frames >= 3) s->panel = p;
+	else if (p == PANEL_NONE && s->panel_frames >= 6) s->panel = PANEL_NONE;
 	/* Yes / no only in a battle: its commands or moves shown in the last 3 minutes. */
 	if (s->panel == PANEL_COMMANDS || s->panel == PANEL_MOVES) { s->battle_ms = now; s->in_battle = 1; }
 	if (s->in_battle && now - s->battle_ms > 180000) s->in_battle = 0;
@@ -322,18 +328,43 @@ static inline int lay_cursor_red(const uint32_t *p, int x, int y)
 	lay_rgb(p, x, y, &r, &g, &b);
 	return r > 200 && g < 24 && b < 24;
 }
+/* Distance from a point to a rectangle (0 inside). */
+static inline int lay_dist(LRect r, int x, int y)
+{
+	const int dx = x < r.x ? r.x - x : x >= r.x + r.w ? x - (r.x + r.w - 1) : 0;
+	const int dy = y < r.y ? r.y - y : y >= r.y + r.h ? y - (r.y + r.h - 1) : 0;
+	return dx > dy ? dx : dy;
+}
 static inline int lay_cursor(const uint32_t *b, const PanelLayout *L)
 {
-	int i, best = -1, bestn = 7;
-	for (i = 0; i < L->n; i++) {
-		const LRect r = L->p[i].button;
-		int x, y, n = 0;
-		for (y = r.y - 4; y < r.y + r.h + 4; y++)
-			for (x = r.x - 4; x < r.x + r.w + 4; x++) {
-				const int edge = x < r.x + 6 || x >= r.x + r.w - 6 || y < r.y + 6 || y >= r.y + r.h - 6;
-				if (edge && x >= 0 && x < DS_W && y >= 20 && y < DS_H && lay_cursor_red(b, x, y)) n++;
+	/* Each pure red pixel counts once, for the button it is nearest (within 4 pixels): two
+	 * moves are only 3 pixels apart, and the corners of one, pulsing, were counted for both. */
+	int count[8] = { 0 }, i, x, y, best = -1, bestn = 7;
+	for (y = 20; y < DS_H; y++)
+		for (x = 0; x < DS_W; x++) {
+			int near = -1, nd = 5;
+			if (!lay_cursor_red(b, x, y)) continue;
+			for (i = 0; i < L->n; i++) {
+				const int d = lay_dist(L->p[i].button, x, y);
+				if (d < nd) { nd = d; near = i; }
 			}
-		if (n > bestn) { bestn = n; best = i; }
-	}
+			if (near >= 0) count[near]++;
+		}
+	for (i = 0; i < L->n; i++)
+		if (count[i] > bestn) { bestn = count[i]; best = i; }
 	return best;
+}
+
+/* The button to outline: lay_cursor, steadied. A new reading replaces the shown one only once it
+ * has been read on 2 frames in a row (the cursor's corners pulse); no reading for 8 frames in a
+ * row drops the outline. */
+static inline int lay_selected(LayState *s, const uint32_t *b, const PanelLayout *L)
+{
+	const int c = lay_cursor(b, L);
+	if (s->sel_panel != s->panel) { s->sel_panel = s->panel; s->sel = -1; s->sel_cand = -2; s->sel_frames = 0; }
+	if (c == s->sel_cand) s->sel_frames++;
+	else { s->sel_cand = c; s->sel_frames = 1; }
+	if (c >= 0 && s->sel_frames >= 2) s->sel = c;
+	else if (c < 0 && s->sel_frames >= 8) s->sel = -1;
+	return s->sel;
 }

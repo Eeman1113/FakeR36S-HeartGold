@@ -103,7 +103,7 @@ static void comp_draw(Comp *c, SDL_Texture *screen[2], const uint32_t *pix[2],
 		const float ease = 1 - (1 - u) * (1 - u);
 		if (lay_panel_layout(c->panel, &L, lay_text_end(pix[0]))) {
 			const float off = (1 - ease) * L.bh * ky;
-			const int sel = lay_cursor(pix[1], &L);
+			const int sel = lay_selected(&c->lay, pix[1], &L);
 			SDL_Rect band = { (int) (L.bx * k), (int) (L.by * ky + off), (int) (L.bw * k + 0.5f), outH - (int) (L.by * ky) };
 			SDL_SetRenderDrawBlendMode(rd, SDL_BLENDMODE_BLEND);
 			SDL_SetRenderDrawColor(rd, 14, 16, 22, (Uint8) (255 * ease));   /* opaque: no ghost of the message behind the buttons */

@@ -199,6 +199,33 @@ int main(void)
 		CHECK(lay_cursor(mv, &L) == 0, "the cursor on Scratch (the first move) read as %d", lay_cursor(mv, &L));
 		lay_panel_layout(PANEL_COMMANDS, &L, 166);
 		CHECK(lay_cursor(cmd, &L) == -1, "a cursor found on the commands, which have none (%d)", lay_cursor(cmd, &L));
+		/* the cursor's corners pulsing outwards: still Scratch, never Leer beside it */
+		{
+			uint32_t *pulse = malloc(DS_W * DS_H * 4);
+			for (int shift = 0; shift <= 3; shift++) {
+				memcpy(pulse, mv, DS_W * DS_H * 4);
+				/* move every pure red pixel of the Scratch corners `shift` pixels outwards */
+				for (int y = 20; y < DS_H; y++) for (int x = 0; x < DS_W; x++)
+					if (lay_cursor_red(mv, x, y)) {
+						pulse[y * DS_W + x] = mv[(y < 52 ? 30 : 60) * DS_W + 64];   /* the button's own colour */
+						const int nx = x + (x > 64 ? shift : -shift), ny = y + (y > 52 ? shift : -shift);
+						if (nx >= 0 && nx < DS_W && ny >= 20 && ny < DS_H) pulse[ny * DS_W + nx] = 0xF80000;
+					}
+				lay_panel_layout(PANEL_MOVES, &L, 166);
+				CHECK(lay_cursor(pulse, &L) == 0, "corners %d px out read as %d, not Scratch", shift, lay_cursor(pulse, &L));
+			}
+		}
+		/* steadied: one odd frame does not move the outline */
+		{
+			LayState st; lay_init(&st); st.panel = PANEL_MOVES;
+			lay_panel_layout(PANEL_MOVES, &L, 166);
+			for (int f = 0; f < 4; f++) lay_selected(&st, mv, &L);
+			uint32_t *odd = malloc(DS_W * DS_H * 4); memcpy(odd, mv, DS_W * DS_H * 4);
+			for (int y = 20; y < DS_H; y++) for (int x = 0; x < DS_W; x++) if (lay_cursor_red(mv, x, y)) odd[y * DS_W + x] = 0xC0C0C0;
+			for (int y = 89; y < 95; y++) for (int x = 129; x < 140; x++) odd[y * DS_W + x] = 0xF80000;   /* a stray red near another move */
+			CHECK(lay_selected(&st, odd, &L) == 0, "one odd frame moved the outline");
+			CHECK(lay_selected(&st, mv, &L) == 0, "the outline left Scratch");
+		}
 		/* yes / no outside a battle never shows */
 		LayState s; lay_init(&s);
 		for (int f = 0; f < 10; f++) lay_frame(&s, load("frames/dev_003_yesno_top.raw"), title, 1000 + f * 16);

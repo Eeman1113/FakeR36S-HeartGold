@@ -7,3 +7,5 @@ test/*.png
 test/captures/
 test/pace_test
 test/captures_real/
+test/menu_test
+test/menu_plain

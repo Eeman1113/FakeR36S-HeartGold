@@ -104,6 +104,7 @@ static int ds_nsprites;
 static int logical_w, logical_h;
 static Comp comp;
 static int layout_state = -1;                  /* -1 unknown, 0 off, 1 on */
+static SDL_Texture *menu_tex;                  /* DraStic's menu: an 800x480 picture (made for the Pandora) */
 
 static int layout_on(void)
 {
@@ -155,6 +156,7 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *rd, Uint32 fmt, int access, int w, 
 	if (fmt == SDL_PIXELFORMAT_UNKNOWN && !(getenv("HG_RAWFMT") && atoi(getenv("HG_RAWFMT"))))
 		fmt = SDL_PIXELFORMAT_RGB888;
 	t = real_CreateTexture(rd, fmt, access, w, h);
+	if (t && w == 800 && h == 480) menu_tex = t;
 	if (screen && t) {                        /* the newest two are the screens */
 		if (!ds_tex[0]) ds_tex[0] = t;
 		else if (!ds_tex[1]) ds_tex[1] = t;
@@ -167,6 +169,7 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *rd, Uint32 fmt, int access, int w, 
 void SDL_DestroyTexture(SDL_Texture *t)
 {
 	REAL(void, SDL_DestroyTexture, (SDL_Texture *));
+	if (t == menu_tex) menu_tex = NULL;
 	if (t == ds_tex[0]) { ds_tex[0] = ds_tex[1]; ds_tex[1] = NULL; }
 	else if (t == ds_tex[1]) ds_tex[1] = NULL;
 	real_SDL_DestroyTexture(t);
@@ -198,6 +201,20 @@ int SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *r, const void *px, int pit
 int SDL_RenderCopy(SDL_Renderer *rd, SDL_Texture *t, const SDL_Rect *src, const SDL_Rect *dst)
 {
 	real_resolve();
+	/* DraStic's menu (left stick) is an 800x480 picture, letterboxed on this 640x480 screen:
+	 * drawn to the whole screen instead, whatever logical size DraStic has set. */
+	if (t && t == menu_tex && layout_on()) {
+		int w = 640, h = 480, r;
+		const SDL_Rect full = { 0, 0, 0, 0 };
+		SDL_Rect out = full;
+		SDL_GetRendererOutputSize(rd, &w, &h);
+		out.w = w; out.h = h;
+		real_RenderSetLogicalSize(rd, 0, 0);
+		SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+		r = real_RenderCopy(rd, t, src, &out);
+		real_RenderSetLogicalSize(rd, logical_w, logical_h);
+		return r;
+	}
 	if (layout_on() && game_frame()) {
 		const int i = ds_index(t);
 		if (i >= 0) {                         /* a screen: noted, drawn by the layout at present */
