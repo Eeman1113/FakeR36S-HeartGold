@@ -8,7 +8,7 @@
  * Log: stderr, so it lands in the port's log.txt. HG_SHIM_LOG=n caps calls logged per kind.
  */
 #define _GNU_SOURCE
-#include <SDL2/SDL.h>
+#include <SDL.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
