@@ -1,7 +1,0 @@
-[ENTRY]
-CATEGORY=Ports
-NAME=Pokemon HeartGold
-DESCRIPTION=Pokemon HeartGold on DraStic (speed test)
-COMMAND=/home/player/ports/heartgold/run.sh
-ICON=/home/player/.local/share/icons/heartgold.png
-VERSION=0.0.1

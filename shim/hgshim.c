@@ -12,6 +12,10 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <signal.h>
+#include <unistd.h>
 
 #define REAL(ret, name, args) \
 	static ret (*real_##name) args; \
@@ -161,4 +165,123 @@ int SDL_RenderSetLogicalSize(SDL_Renderer *rd, int w, int h)
 	static int n;
 	LOGN(n, "RenderSetLogicalSize %dx%d\n", w, h);
 	return real_SDL_RenderSetLogicalSize(rd, w, h);
+}
+
+
+/* ---- auto-save ------------------------------------------------------------------------
+ * Like RetroArch's on this OS: the game resumes where it was left. DraStic r2.5.0.4 (armv7,
+ * sha256 caecd505...) keeps its whole DS in one global, nds_system, and has save_state_index
+ * and load_state_index, which its own save-state hotkeys call from update_input during a
+ * frame. This binary is not position independent, so all three sit at fixed addresses; each
+ * function's first 16 bytes are checked before anything is called, and on any other build
+ * auto-save switches itself off.
+ *
+ * Saves and loads happen only inside SDL_PollEvent when DraStic's game loop called it
+ * (platform_get_input, 0x080a8c30-0x080a96ac), the same point its hotkeys act from; never
+ * from its menu (get_gui_input).
+ *   load: once, on the game's first frame, if the auto slot has a state
+ *   save: when the menu button is pressed (the way out of DraStic), on SIGTERM (power off,
+ *         low battery, appd stopping it; then DraStic is asked to quit), and every few minutes
+ * Slot 10, which DraStic's own menu never uses. HG_AUTOSAVE=0 turns it all off;
+ * HG_AUTOSAVE_MIN sets the period (default 5, 0 = never); HG_MENU_BUTTON is the SDL joystick
+ * button that opens DraStic's menu (11, the left stick, as config/drastic.cfg maps it).
+ */
+#define AUTO_SLOT 10
+static void *const DS_SYSTEM = (void *) 0x083f4000;                   /* nds_system */
+typedef void (*save_state_index_fn)(void *sys, unsigned idx, void *snap_top, void *snap_bottom);
+typedef void (*load_state_index_fn)(void *sys, unsigned idx, void *a, void *b, int c);
+static const struct { uintptr_t at; unsigned w[4]; } FINGERPRINT[] = {
+	{ 0x08095c10, { 0xe16d41f8, 0xe3024008, 0xe1a05000, 0xe3404816 } }, /* save_state_index */
+	{ 0x08095ce4, { 0xe16d41f8, 0xe3024008, 0xe30ac8e8, 0xe1cd60f8 } }, /* load_state_index */
+	{ 0x080a8c30, { 0xe16d42f4, 0xe30925b0, 0, 0 } },                   /* platform_get_input */
+};
+#define GAME_INPUT_FROM 0x080a8c30
+#define GAME_INPUT_TO   0x080a96ac
+
+static int auto_on = -1;
+static volatile sig_atomic_t got_term;
+static Uint32 last_save;
+static int loaded;
+
+static void on_term(int sig) { (void) sig; got_term = 1; }
+
+static int auto_enabled(void)
+{
+	if (auto_on >= 0) return auto_on;
+	auto_on = !(getenv("HG_AUTOSAVE") && !atoi(getenv("HG_AUTOSAVE")));
+	for (size_t i = 0; auto_on && i < sizeof FINGERPRINT / sizeof FINGERPRINT[0]; i++)
+		for (int k = 0; k < 4; k++)
+			if (FINGERPRINT[i].w[k] && ((const unsigned *) FINGERPRINT[i].at)[k] != FINGERPRINT[i].w[k]) {
+				fprintf(stderr, "hgshim: autosave off: not the DraStic build it was made for (0x%08lx)\n",
+					(unsigned long) FINGERPRINT[i].at);
+				auto_on = 0;
+				break;
+			}
+	if (auto_on) {
+		struct sigaction sa;
+		memset(&sa, 0, sizeof sa);
+		sa.sa_handler = on_term;
+		sigaction(SIGTERM, &sa, NULL);
+		fprintf(stderr, "hgshim: autosave on (slot %d)\n", AUTO_SLOT);
+	}
+	return auto_on;
+}
+
+static void auto_save(const char *why)
+{
+	static unsigned char snap[2][256 * 192 * 2];   /* the menu's thumbnails: left black */
+	((save_state_index_fn) 0x08095c10)(DS_SYSTEM, AUTO_SLOT, snap[0], snap[1]);
+	last_save = SDL_GetTicks();
+	fprintf(stderr, "hgshim: autosave: saved (%s)\n", why);
+	fflush(stderr);
+	sync();
+}
+
+/* The state file of the auto slot: savestates/<rom name>_10.dss (DS_ROM_NAME from the launcher) */
+static int auto_state_exists(void)
+{
+	const char *rom = getenv("DS_ROM_NAME");
+	char path[600];
+	if (!rom) return 0;
+	snprintf(path, sizeof path, "savestates/%s_%d.dss", rom, AUTO_SLOT);
+	return access(path, R_OK) == 0;
+}
+
+int SDL_PollEvent(SDL_Event *e)
+{
+	REAL(int, SDL_PollEvent, (SDL_Event *));
+	const uintptr_t from = (uintptr_t) __builtin_return_address(0);
+	const int in_game = from >= GAME_INPUT_FROM && from < GAME_INPUT_TO;
+	int r;
+
+	if (in_game && auto_enabled()) {
+		if (!loaded) {
+			loaded = 1;
+			last_save = SDL_GetTicks();
+			if (auto_state_exists()) {
+				((load_state_index_fn) 0x08095ce4)(DS_SYSTEM, AUTO_SLOT, 0, 0, 0);
+				fprintf(stderr, "hgshim: autosave: resumed from slot %d\n", AUTO_SLOT);
+			}
+		}
+		if (got_term) {
+			SDL_Event q;
+			got_term = 0;
+			auto_save("shutting down");
+			memset(&q, 0, sizeof q);
+			q.type = SDL_QUIT;
+			SDL_PushEvent(&q);
+		} else {
+			const char *m = getenv("HG_AUTOSAVE_MIN");
+			const Uint32 every = (Uint32) (m ? atoi(m) : 5) * 60000u;
+			if (every && SDL_GetTicks() - last_save > every) auto_save("every few minutes");
+		}
+	}
+
+	r = real_SDL_PollEvent(e);
+
+	if (r && in_game && auto_on > 0 && e->type == SDL_JOYBUTTONDOWN) {
+		const char *b = getenv("HG_MENU_BUTTON");
+		if (e->jbutton.button == (b ? atoi(b) : 11)) auto_save("menu opened");
+	}
+	return r;
 }
