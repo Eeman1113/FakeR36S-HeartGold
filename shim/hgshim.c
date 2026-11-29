@@ -16,6 +16,44 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/stat.h>
+
+/* ---- the real SDL ---------------------------------------------------------------------
+ * The functions this file defines (SDL_RenderCopy and the rest) are what DraStic calls. The
+ * layout's own drawing (compose.h) must reach the real ones, so it is compiled with those
+ * names pointed at them.
+ */
+static int (*real_RenderCopy)(SDL_Renderer *, SDL_Texture *, const SDL_Rect *, const SDL_Rect *);
+static int (*real_SetRenderDrawColor)(SDL_Renderer *, Uint8, Uint8, Uint8, Uint8);
+static int (*real_RenderSetLogicalSize)(SDL_Renderer *, int, int);
+static int (*real_SetTextureBlendMode)(SDL_Texture *, SDL_BlendMode);
+static SDL_Texture *(*real_CreateTexture)(SDL_Renderer *, Uint32, int, int, int);
+static int (*real_UpdateTexture)(SDL_Texture *, const SDL_Rect *, const void *, int);
+static void (*real_RenderPresent)(SDL_Renderer *);
+static void real_resolve(void)
+{
+	if (real_RenderCopy) return;
+	real_RenderCopy = dlsym(RTLD_NEXT, "SDL_RenderCopy");
+	real_SetRenderDrawColor = dlsym(RTLD_NEXT, "SDL_SetRenderDrawColor");
+	real_RenderSetLogicalSize = dlsym(RTLD_NEXT, "SDL_RenderSetLogicalSize");
+	real_SetTextureBlendMode = dlsym(RTLD_NEXT, "SDL_SetTextureBlendMode");
+	real_CreateTexture = dlsym(RTLD_NEXT, "SDL_CreateTexture");
+	real_UpdateTexture = dlsym(RTLD_NEXT, "SDL_UpdateTexture");
+	real_RenderPresent = dlsym(RTLD_NEXT, "SDL_RenderPresent");
+}
+#define SDL_RenderCopy(...) real_RenderCopy(__VA_ARGS__)
+#define SDL_SetRenderDrawColor(...) real_SetRenderDrawColor(__VA_ARGS__)
+#define SDL_RenderSetLogicalSize(...) real_RenderSetLogicalSize(__VA_ARGS__)
+#define SDL_SetTextureBlendMode(...) real_SetTextureBlendMode(__VA_ARGS__)
+#define SDL_CreateTexture(...) real_CreateTexture(__VA_ARGS__)
+#define SDL_UpdateTexture(...) real_UpdateTexture(__VA_ARGS__)
+#include "compose.h"
+#undef SDL_RenderCopy
+#undef SDL_SetRenderDrawColor
+#undef SDL_RenderSetLogicalSize
+#undef SDL_SetTextureBlendMode
+#undef SDL_CreateTexture
+#undef SDL_UpdateTexture
 
 #define REAL(ret, name, args) \
 	static ret (*real_##name) args; \
@@ -29,11 +67,6 @@ static int cap(void)
 }
 #define LOGN(counter, ...) do { if ((counter)++ < cap()) { fprintf(stderr, "hgshim: " __VA_ARGS__); fflush(stderr); } } while (0)
 
-static void rect(char *buf, size_t n, const SDL_Rect *r)
-{
-	if (r) snprintf(buf, n, "%d,%d %dx%d", r->x, r->y, r->w, r->h);
-	else snprintf(buf, n, "full");
-}
 
 SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h, Uint32 flags)
 {
@@ -56,11 +89,59 @@ int SDL_GetCurrentDisplayMode(int i, SDL_DisplayMode *m)
 	return r;
 }
 
+/* ---- the layout's state ---------------------------------------------------------------
+ * DraStic's two screen textures (the 256x192 ones it creates with no format), their pixels as
+ * uploaded, which is top and which bottom this frame (from where DraStic draws them), and its
+ * other draws this frame (the touch cursor). HG_LAYOUT=0 leaves DraStic's own stacked layout.
+ */
+static SDL_Texture *ds_tex[2];
+static uint32_t ds_pix[2][DS_W * DS_H];
+static int ds_role[2] = { 0, 1 };             /* ds_tex[i] is screen ds_role[i] (0 top, 1 bottom) */
+static int ds_drawn;                           /* bit per screen drawn this frame */
+static CompSprite ds_sprites[8];
+static int ds_nsprites;
+static int logical_w, logical_h;
+static Comp comp;
+static int layout_state = -1;                  /* -1 unknown, 0 off, 1 on */
+
+static int layout_on(void)
+{
+	if (layout_state < 0) layout_state = !(getenv("HG_LAYOUT") && !atoi(getenv("HG_LAYOUT")));
+	return layout_state;
+}
+static int ds_index(SDL_Texture *t) { return t == ds_tex[0] ? 0 : t == ds_tex[1] ? 1 : -1; }
+/* DraStic's game frames: both screens drawn stacked in a 256x384 logical space. Its menu is
+ * drawn at the window's own size, and is left as it is. */
+static int game_frame(void) { return logical_w == DS_W && logical_h == 2 * DS_H; }
+
+/* HG_CAPTURE=1 (default): the first few times each kind of screen comes up, both DS screens
+ * are written to captures/ (raw XRGB8888), to check the layout against the real game. */
+static void capture(const char *what)
+{
+	static int count;
+	static char done[16][24];
+	static int ndone;
+	char path[256];
+	FILE *f;
+	int i, again = 0;
+	if (getenv("HG_CAPTURE") && !atoi(getenv("HG_CAPTURE"))) return;
+	for (i = 0; i < ndone; i++) if (!strcmp(done[i], what)) again++;
+	if (again >= 3 || count >= 60) return;
+	if (ndone < 16) snprintf(done[ndone++], sizeof done[0], "%s", what);
+	mkdir("captures", 0755);
+	for (i = 0; i < 2; i++) {
+		int k = ds_role[0] == i ? 0 : 1;
+		snprintf(path, sizeof path, "captures/%03d_%s_%s.raw", count, what, i ? "bottom" : "top");
+		if ((f = fopen(path, "wb"))) { fwrite(ds_pix[k], 4, DS_W * DS_H, f); fclose(f); }
+	}
+	count++;
+}
+
 SDL_Texture *SDL_CreateTexture(SDL_Renderer *rd, Uint32 fmt, int access, int w, int h)
 {
-	REAL(SDL_Texture *, SDL_CreateTexture, (SDL_Renderer *, Uint32, int, int, int));
 	static int n;
 	SDL_Texture *t;
+	real_resolve();
 	/* THE STRIPES. DraStic creates its two screen textures with no format at all
 	 * (SDL_PIXELFORMAT_UNKNOWN), so SDL picks the renderer's first one: ABGR8888 on this
 	 * GLES2 renderer. But DraStic writes B,G,R,A bytes (XRGB8888 in SDL's naming), which
@@ -69,104 +150,144 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *rd, Uint32 fmt, int access, int w, 
 	 * background shows: the stripes. XRGB8888 (SDL "RGB888") has the right order and no
 	 * alpha at all.
 	 */
+	const int screen = fmt == SDL_PIXELFORMAT_UNKNOWN && w == DS_W && h == DS_H;
 	if (fmt == SDL_PIXELFORMAT_UNKNOWN && !(getenv("HG_RAWFMT") && atoi(getenv("HG_RAWFMT"))))
 		fmt = SDL_PIXELFORMAT_RGB888;
-	t = real_SDL_CreateTexture(rd, fmt, access, w, h);
-	LOGN(n, "CreateTexture %p %s access %d %dx%d\n", (void *) t, SDL_GetPixelFormatName(fmt), access, w, h);
+	t = real_CreateTexture(rd, fmt, access, w, h);
+	if (screen && t) {                        /* the newest two are the screens */
+		if (!ds_tex[0]) ds_tex[0] = t;
+		else if (!ds_tex[1]) ds_tex[1] = t;
+		else { ds_tex[0] = ds_tex[1]; ds_tex[1] = t; }
+	}
+	LOGN(n, "CreateTexture %p %s access %d %dx%d%s\n", (void *) t, SDL_GetPixelFormatName(fmt), access, w, h, screen ? " (a DS screen)" : "");
 	return t;
+}
+
+void SDL_DestroyTexture(SDL_Texture *t)
+{
+	REAL(void, SDL_DestroyTexture, (SDL_Texture *));
+	if (t == ds_tex[0]) { ds_tex[0] = ds_tex[1]; ds_tex[1] = NULL; }
+	else if (t == ds_tex[1]) ds_tex[1] = NULL;
+	real_SDL_DestroyTexture(t);
 }
 
 int SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *r, const void *px, int pitch)
 {
-	REAL(int, SDL_UpdateTexture, (SDL_Texture *, const SDL_Rect *, const void *, int));
-	static int n;
-	char b[48];
-	rect(b, sizeof b, r);
-	LOGN(n, "UpdateTexture %p rect %s pitch %d\n", (void *) t, b, pitch);
+	const int i = ds_index(t);
+	real_resolve();
+	if (i >= 0 && !r && px && pitch >= DS_W * 4) {
+		int y;
+		for (y = 0; y < DS_H; y++)
+			memcpy(ds_pix[i] + y * DS_W, (const char *) px + (size_t) y * pitch, DS_W * 4);
+	}
 	{
-		/* HG_DUMP=n: write the raw bytes of the n-th upload of each screen texture
-		 * (192 rows of `pitch` bytes), plus the format SDL actually chose for it, so the
-		 * pixel layout can be decoded on a computer.
-		 */
-		static SDL_Texture *seen[4];
-		static int count[4];
+		/* HG_DUMP=n: the raw bytes of the n-th upload of each screen texture */
+		static int count[2];
 		const char *d = getenv("HG_DUMP");
-		int k;
-		for (k = 0; k < 4 && seen[k] && seen[k] != t; k++)
-			;
-		if (d && k < 4) {
-			seen[k] = t;
-			if (++count[k] == atoi(d)) {
-				Uint32 fmt = 0; int acc = 0, w = 0, h = 0;
-				char path[512];
-				FILE *f;
-				SDL_QueryTexture(t, &fmt, &acc, &w, &h);
-				snprintf(path, sizeof path, "%s/dump%d_%s_%dx%d_p%d.raw",
-					getenv("HG_DUMP_DIR") ? getenv("HG_DUMP_DIR") : ".", k,
-					SDL_GetPixelFormatName(fmt), w, h, pitch);
-				if ((f = fopen(path, "wb"))) {
-					fwrite(px, 1, (size_t) pitch * (h ? h : 192), f);
-					fclose(f);
-				}
-				fprintf(stderr, "hgshim: dumped %s (SDL chose %s)\n", path, SDL_GetPixelFormatName(fmt));
-			}
+		if (d && atoi(d) && i >= 0 && ++count[i] == atoi(d)) {
+			char path[512];
+			FILE *f;
+			snprintf(path, sizeof path, "%s/dump%d_p%d.raw", getenv("HG_DUMP_DIR") ? getenv("HG_DUMP_DIR") : ".", i, pitch);
+			if ((f = fopen(path, "wb"))) { fwrite(px, 1, (size_t) pitch * DS_H, f); fclose(f); }
 		}
 	}
-	return real_SDL_UpdateTexture(t, r, px, pitch);
+	return real_UpdateTexture(t, r, px, pitch);
 }
 
 int SDL_RenderCopy(SDL_Renderer *rd, SDL_Texture *t, const SDL_Rect *src, const SDL_Rect *dst)
 {
-	REAL(int, SDL_RenderCopy, (SDL_Renderer *, SDL_Texture *, const SDL_Rect *, const SDL_Rect *));
-	static int n;
-	char a[48], b[48];
-	rect(a, sizeof a, src);
-	rect(b, sizeof b, dst);
-	LOGN(n, "RenderCopy %p src %s dst %s\n", (void *) t, a, b);
-	return real_SDL_RenderCopy(rd, t, src, dst);
+	real_resolve();
+	if (layout_on() && game_frame()) {
+		const int i = ds_index(t);
+		if (i >= 0) {                         /* a screen: noted, drawn by the layout at present */
+			const int role = dst && dst->y >= DS_H ? 1 : 0;
+			ds_role[i] = role;
+			ds_drawn |= 1 << role;
+			return 0;
+		}
+		if (ds_nsprites < 8 && src && dst) {  /* the touch cursor and such */
+			ds_sprites[ds_nsprites++] = (CompSprite){ t, *src, *dst };
+			return 0;
+		}
+	}
+	return real_RenderCopy(rd, t, src, dst);
+}
+
+void SDL_RenderPresent(SDL_Renderer *rd)
+{
+	real_resolve();
+	if (layout_on() && ds_drawn == 3 && ds_tex[0] && ds_tex[1]) {
+		if (!comp.ready && comp_init(&comp, rd)) {
+			fprintf(stderr, "hgshim: layout off: %s\n", SDL_GetError());
+			layout_state = 0;
+		} else {
+			SDL_Texture *screen[2];
+			const uint32_t *pix[2];
+			enum Panel before = comp.lay.panel;
+			enum Focus shown_before = comp.shown;
+			int w = 640, h = 480, i;
+			for (i = 0; i < 2; i++) { screen[ds_role[i]] = ds_tex[i]; pix[ds_role[i]] = ds_pix[i]; }
+			SDL_GetRendererOutputSize(rd, &w, &h);
+			real_RenderSetLogicalSize(rd, 0, 0);
+			comp_draw(&comp, screen, pix, ds_sprites, ds_nsprites, SDL_GetTicks(), w, h);
+			{
+				/* HG_SHOT=<file.bmp>: the composed picture of the HG_SHOT_FRAME-th frame (300) */
+				static int frames;
+				const char *shot = getenv("HG_SHOT");
+				const char *nf = getenv("HG_SHOT_FRAME");
+				if (shot && ++frames == (nf ? atoi(nf) : 300)) {
+					SDL_Surface *sf = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+					if (sf && SDL_RenderReadPixels(rd, NULL, SDL_PIXELFORMAT_ARGB8888, sf->pixels, sf->pitch) == 0)
+						SDL_SaveBMP(sf, shot);
+					if (sf) SDL_FreeSurface(sf);
+				}
+			}
+			real_RenderSetLogicalSize(rd, logical_w, logical_h);
+			if (comp.lay.panel != before && comp.lay.panel != PANEL_NONE)
+				capture(comp.lay.panel == PANEL_COMMANDS ? "commands" : comp.lay.panel == PANEL_MOVES ? "moves" : "yesno");
+			if (comp.shown != shown_before)
+				capture(comp.shown == FOCUS_BOTTOM ? "touch" : "top");
+		}
+	}
+	ds_drawn = 0;
+	ds_nsprites = 0;
+	real_RenderPresent(rd);
 }
 
 /* The borders and clears must be opaque too, or the display's background shows through */
 int SDL_SetRenderDrawColor(SDL_Renderer *rd, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
 {
-	REAL(int, SDL_SetRenderDrawColor, (SDL_Renderer *, Uint8, Uint8, Uint8, Uint8));
-	static int n;
-	LOGN(n, "SetRenderDrawColor %d,%d,%d,%d\n", r, g, b, a);
-	return real_SDL_SetRenderDrawColor(rd, r, g, b, 255);
+	(void) a;
+	real_resolve();
+	return real_SetRenderDrawColor(rd, r, g, b, 255);
 }
 
 int SDL_SetTextureBlendMode(SDL_Texture *t, SDL_BlendMode m)
 {
-	REAL(int, SDL_SetTextureBlendMode, (SDL_Texture *, SDL_BlendMode));
-	static int n;
-	LOGN(n, "SetTextureBlendMode %p %d\n", (void *) t, (int) m);
-	return real_SDL_SetTextureBlendMode(t, m);
+	real_resolve();
+	return real_SetTextureBlendMode(t, m);
 }
 
 SDL_Renderer *SDL_CreateRenderer(SDL_Window *w, int index, Uint32 flags)
 {
 	REAL(SDL_Renderer *, SDL_CreateRenderer, (SDL_Window *, int, Uint32));
 	static int n;
-	SDL_Renderer *r = real_SDL_CreateRenderer(w, index, flags);
+	SDL_Renderer *r = real_SDL_CreateRenderer(w, index, flags | SDL_RENDERER_TARGETTEXTURE);
 	SDL_RendererInfo info;
-	if (r && SDL_GetRendererInfo(r, &info) == 0) {
-		Uint32 i;
-		LOGN(n, "CreateRenderer %s flags 0x%x, formats:", info.name, flags);
-		for (i = 0; i < info.num_texture_formats; i++)
-			fprintf(stderr, " %s", SDL_GetPixelFormatName(info.texture_formats[i]));
-		fprintf(stderr, "\n");
-	}
+	if (!r) r = real_SDL_CreateRenderer(w, index, flags);
+	if (r && SDL_GetRendererInfo(r, &info) == 0)
+		LOGN(n, "CreateRenderer %s flags 0x%x (render targets: %s)\n", info.name, info.flags,
+		     info.flags & SDL_RENDERER_TARGETTEXTURE ? "yes" : "no");
 	return r;
 }
 
 int SDL_RenderSetLogicalSize(SDL_Renderer *rd, int w, int h)
 {
-	REAL(int, SDL_RenderSetLogicalSize, (SDL_Renderer *, int, int));
-	static int n;
-	LOGN(n, "RenderSetLogicalSize %dx%d\n", w, h);
-	return real_SDL_RenderSetLogicalSize(rd, w, h);
+	real_resolve();
+	logical_w = w;
+	logical_h = h;
+	return real_RenderSetLogicalSize(rd, w, h);
 }
-
 
 /* ---- auto-save ------------------------------------------------------------------------
  * Like RetroArch's on this OS: the game resumes where it was left. DraStic r2.5.0.4 (armv7,
@@ -278,6 +399,19 @@ int SDL_PollEvent(SDL_Event *e)
 	}
 
 	r = real_SDL_PollEvent(e);
+
+	/* L2 (HG_PEEK_BUTTON): the other screen, until the layout changes screen by itself. Taken
+	 * from DraStic, which never sees it. Every other press: the layout watches which screen
+	 * answers it. */
+	while (r && layout_on() && (e->type == SDL_JOYBUTTONDOWN || e->type == SDL_JOYBUTTONUP)) {
+		const char *pb = getenv("HG_PEEK_BUTTON");
+		if (e->jbutton.button != (pb ? atoi(pb) : 6)) {
+			if (e->type == SDL_JOYBUTTONDOWN) lay_press(&comp.lay, SDL_GetTicks());
+			break;
+		}
+		if (e->type == SDL_JOYBUTTONDOWN) lay_manual(&comp.lay);
+		r = real_SDL_PollEvent(e);
+	}
 
 	if (r && in_game && auto_on > 0 && e->type == SDL_JOYBUTTONDOWN) {
 		const char *b = getenv("HG_MENU_BUTTON");

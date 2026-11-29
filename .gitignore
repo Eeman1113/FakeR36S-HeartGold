@@ -1,1 +1,6 @@
 out/
+test/layout_test
+test/render_test
+test/fake_drastic
+test/*.bmp
+test/*.png
